@@ -1,0 +1,38 @@
+# 打包产物
+dist/
+build/
+*.spec.bak
+
+# 随发行版分发的二进制，不进仓库
+encoder/
+tools/
+
+# 运行时生成
+preset/
+preset_backup/
+log/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 测试与截图产物
+_e2e/
+_sa/
+shots/
+
+# 运行时生成的图标缓存
+assets/_*.png
+
+# 崩溃转储
+moonlight_faulthandler.txt
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
