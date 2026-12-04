@@ -1,8 +1,10 @@
-# Moonlight
+<h1 align="center">Moonlight</h1>
 
-![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/Moonlight-ICON.png)
+<p align="center">
+  <img src="https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/Moonlight-ICON.png" alt="Moonlight Logo" width="200" />
+</p>
 
-一款集合视频压制、封装、抽取与封面处理的工具箱
+<p align="center">一款集合视频压制、封装、抽取与封面处理的工具箱</p>
 
 ### 下载地址
 
