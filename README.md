@@ -2,7 +2,7 @@
 
 ![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/Moonlight-ICON.png)
 
-自用视频压制工具
+一款集合视频压制、封装、抽取与封面处理的工具箱
 
 ### 下载地址
 
@@ -20,8 +20,5 @@
 ### 软件截图
 
 ![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/1_encode.png)
-![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/1_encode_batch.png)
 ![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/2_mux.png)
-![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/3_demux.png)
-![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/4_cover.png)
 ![](https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/dark_mode.png)
