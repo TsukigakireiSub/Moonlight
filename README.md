@@ -6,9 +6,7 @@
 
 <p align="center">一款集合视频压制、封装、抽取与封面处理的工具箱</p>
 
-### 下载地址
-
-[Release](https://github.com/TsukigakireiSub/Moonlight/releases)
+***
 
 ### 主要特性
 
