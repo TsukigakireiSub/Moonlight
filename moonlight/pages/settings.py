@@ -1,28 +1,29 @@
 from __future__ import annotations
 
 import os
+import sys
 import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QVBoxLayout, QWidget)
+                               QLineEdit, QPushButton)
 
 from .. import __version__
 from .. import logbook
 from ..tools import (TOOL_SPECS, bundled_dir, bundled_tools, human_size, load_config,
-                     probe_version, resolve_tools, save_config)
+                     probe_health, probe_version, resolve_tools, save_config)
 
 from ..ui.page import Page
 from .. import updater
-from ..ui.widgets import (Card, SectionTitle, Task, _repolish, ask_yes,
-                          open_in_explorer)
+from ..ui.widgets import (Card, SectionTitle, StatusLine, Task, _repolish,
+                          ask_yes, open_in_explorer)
 
 OFFICIAL = {
-    "ffmpeg": "https://www.gyan.dev/ffmpeg/builds/",
-    "ffprobe": "https://www.gyan.dev/ffmpeg/builds/",
-    "x264": "https://www.videolan.org/developers/x264.html",
-    "x265": "https://bitbucket.org/multicoreware/x265_git/downloads/",
+    "ffmpeg": "https://github.com/GyanD/codexffmpeg/releases",
+    "ffprobe": "https://github.com/GyanD/codexffmpeg/releases",
+    "x264": "https://artifacts.videolan.org/x264/release-win64/",
+    "x265": "http://msystem.waw.pl/x265/",
     "mkvmerge": "https://mkvtoolnix.download/downloads.html",
     "mkvextract": "https://mkvtoolnix.download/downloads.html",
     "mkvpropedit": "https://mkvtoolnix.download/downloads.html",
@@ -34,6 +35,17 @@ UPDATE_MODES = [
     ("start", "启动时检查一次"),
     ("daily", "每天检查一次"),
 ]
+
+_DEFAULT_SUBDIR = {
+    "ffmpeg": "encoder/ffmpeg",
+    "ffprobe": "encoder/ffmpeg",
+    "x264": "encoder",
+    "x265": "encoder",
+    "mkvmerge": "tools/MKVToolNix",
+    "mkvextract": "tools/MKVToolNix",
+    "mkvpropedit": "tools/MKVToolNix",
+    "MP4Box": "tools/MP4Box",
+}
 
 
 class SettingsPage(Page):
@@ -58,8 +70,13 @@ class SettingsPage(Page):
         self.ubtns = {}
         self.manual = {}
         self._latests = {}
+        self._health = {}
+        self._health_gap = {}
+        self._health_done = False
         self._updating = False
         self._checking = False
+        self._repairing = False
+        self._busy = False
         for r, (key, (label, exe)) in enumerate(TOOL_SPECS.items()):
             lb = QLabel(label)
             lb.setObjectName("FieldLabel")
@@ -122,6 +139,14 @@ class SettingsPage(Page):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         bar.addStretch(1)
+        self.btn_repair = QPushButton("补全缺失")
+        self.btn_repair.setObjectName("Ghost")
+        self.btn_repair.setFixedSize(94, 32)
+        self.btn_repair.setEnabled(False)
+        self.btn_repair.setToolTip("下载缺少的外部程序，放回它们各自的目录")
+        self.btn_repair.clicked.connect(self.repair_missing)
+        bar.addWidget(self.btn_repair)
+
         self.btn_rescan = QPushButton("重新检测")
         self.btn_rescan.setObjectName("Ghost")
         self.btn_rescan.setFixedSize(94, 32)
@@ -164,7 +189,7 @@ class SettingsPage(Page):
         c3 = Card()
         b = c3.body()
         b.addWidget(SectionTitle("关于"))
-        about = QLabel(f"Moonlight {__version__}　by Tsukigakirei")
+        about = QLabel(f"Moonlight {__version__}")
         about.setObjectName("Hint")
         b.addWidget(about)
 
@@ -187,8 +212,7 @@ class SettingsPage(Page):
 
         self.add_stretch()
 
-        self.lb_state = QLabel("")
-        self.lb_state.setObjectName("Status")
+        self.lb_state = StatusLine()
         self.body.addWidget(self.lb_state)
 
         self.rescan()
@@ -226,7 +250,18 @@ class SettingsPage(Page):
         if tools is None:
             tools = resolve_tools(self.cfg.get("tools"))
         exe = tools.get(key) or ""
-        ver = probe_version(key, exe) if exe else ""
+        bnd = self._bundled(key)
+        probe = bnd or exe
+        hit, ver, why, lack = (probe_health(key, probe) if probe
+                               else (False, "", "", []))
+        if bnd and os.path.normcase(bnd) == os.path.normcase(exe):
+            pass
+        elif bnd and exe:
+            hit2, ver2, why2, _ = probe_health(key, exe)
+            if hit2:
+                hit, ver, why, lack = True, ver2, "", []
+        self._health[key] = (hit, why)
+        self._health_gap[key] = list(lack)
 
         ed = self.edits.get(key)
         if ed is not None and not self.manual.get(key):
@@ -235,16 +270,17 @@ class SettingsPage(Page):
             ed.setCursorPosition(0)
             ed.blockSignals(False)
 
-        bnd = self._bundled(key)
-        if bnd and os.path.normcase(bnd) == os.path.normcase(exe):
-            benv = ver
+        if hit:
+            text = ver or "—"
+        elif probe:
+            text = why or "无法运行"
         else:
-            benv = probe_version(key, bnd) if bnd else ""
-        show = ver or benv
-        self.rows[key].setText(show or ("未找到" if not exe else "—"))
-        self.rows[key].setToolTip(show or ("未找到，可在左边手动指定路径"
-                                           if not exe else ""))
-        self.rows[key].setProperty("warn", "true" if not exe else "false")
+            text = "未找到"
+        self.rows[key].setText(text)
+        self.rows[key].setToolTip(
+            (f"{ver}\n{probe}" if hit else f"无法运行：{why}\n{probe}")
+            if probe else "未找到，可在左边手动指定路径")
+        self.rows[key].setProperty("warn", "true" if not hit else "false")
         _repolish(self.rows[key])
         self._sync_update_btn(key)
 
@@ -265,27 +301,35 @@ class SettingsPage(Page):
             try:
                 rel = Path(exe).resolve().relative_to(Path(root).resolve())
                 if len(rel.parts) > 1:
-                    return rel.parts[0]
+                    return str(rel.parent).replace("\\", "/")
             except Exception:
                 pass
-        return "encoder" if key in ("ffmpeg", "ffprobe", "x264", "x265") \
-            else "tools"
+        return _DEFAULT_SUBDIR.get(key, "tools")
 
     def rescan(self):
         self.app.reload_tools()
         self.tools = self.app.tools
         self._bundled_cache = bundled_tools()
         tools = resolve_tools(self.cfg.get("tools"))
+        self._health = {}
+        self._health_gap = {}
         for key in TOOL_SPECS:
             self._refresh_one(key, tools)
-        missing = [TOOL_SPECS[k][0] for k in TOOL_SPECS if not self.tools.get(k)]
+        missing = [TOOL_SPECS[k][0] for k in TOOL_SPECS if not self._health[k][0]]
         if missing:
             self.lb_state.setText("缺少：" + "、".join(missing))
+            self.lb_state.setToolTip("点「补全缺失」下载并放回它们各自的目录")
         else:
             self.lb_state.setText("全部工具就绪")
+            self.lb_state.setToolTip("")
         self.lb_state.setProperty("err", "true" if missing else "false")
         self.lb_state.setProperty("ok", "false" if missing else "true")
         _repolish(self.lb_state)
+        if getattr(self, "_busy", False) is False:
+            self.btn_repair.setEnabled(bool(missing))
+            self.btn_repair.setToolTip(
+                "下载缺少的外部程序，放回它们各自的目录" if missing
+                else "没有缺少的工具")
 
     def _open(self, url):
         if url:
@@ -343,6 +387,10 @@ class SettingsPage(Page):
                 if lab is not None:
                     lab.setText("已是最新")
                     lab.setToolTip(f"当前 {cur}")
+            elif cur and not updater.is_newer(ver, cur):
+                if lab is not None:
+                    lab.setText("本机较新")
+                    lab.setToolTip(f"当前 {cur}，源上最新只有 {ver}")
             elif cur:
                 newer += 1
                 if lab is not None:
@@ -378,8 +426,9 @@ class SettingsPage(Page):
             return
         latest = self._latests.get(key) or ""
         cur = probe_version(key, self._ver_target(key))
-        btn.setEnabled(bool(latest) and not _same_ver(cur, latest)
-                       and not self._updating)
+        btn.setEnabled(bool(latest) and updater.is_newer(latest, cur)
+                       and not _same_ver(cur, latest)
+                       and not self._updating and not self._repairing)
 
     def update_one(self, key):
         if getattr(self, "_updating", False):
@@ -397,9 +446,7 @@ class SettingsPage(Page):
             str(Path(target).parent)
         label = TOOL_SPECS[key][0]
         if not ask_yes(self, "更新外部程序",
-                       f"将下载最新版本并替换：\n{folder}\n\n"
-                       f"同目录下被替换的旧文件会改名为 .old 保留一份，"
-                       f"更新出问题可以直接改回来。继续吗？"):
+                       f"将下载最新版本并替换：\n{folder}\n\n继续吗？"):
             return
 
         self._updating = True
@@ -433,7 +480,7 @@ class SettingsPage(Page):
         label = TOOL_SPECS[key][0]
         self.progress.finish()
         if ok:
-            self.lb_state.setText(f"{label} {msg}")
+            self.lb_state.setText(f"{label} {_short(msg)}")
             self.lb_state.setProperty("ok", "true")
             self.lb_state.setProperty("err", "false")
             self.app.reload_tools()
@@ -463,6 +510,153 @@ class SettingsPage(Page):
     def on_show(self):
         self.refresh_tools()
 
+    def _missing(self):
+        return [k for k in TOOL_SPECS if not self._health.get(k, (False, ""))[0]]
+
+    def _gap_lines(self, keys):
+        lines = []
+        for k in keys:
+            gap = self._health_gap.get(k) or []
+            for name in (gap or [TOOL_SPECS[k][1]]):
+                if name and name not in lines:
+                    lines.append(name)
+        if len(lines) > 12:
+            rest = len(lines) - 12
+            lines = lines[:12] + [f"……等 {rest} 个文件"]
+        return lines
+
+    def _target_dir(self, key):
+        root = bundled_dir()
+        if not root:
+            root = str(Path(__file__).resolve().parents[2])
+            if getattr(sys, "frozen", False):
+                root = str(Path(sys.executable).parent)
+        return str(Path(root) / self._subdir_of(key))
+
+    def repair_missing(self):
+        if getattr(self, "_repairing", False):
+            return
+        missing = self._missing()
+        if not missing:
+            self.lb_state.setText("没有缺少的工具")
+            self.lb_state.setProperty("ok", "true")
+            self.lb_state.setProperty("err", "false")
+            _repolish(self.lb_state)
+            return
+
+        groups = []
+        for key in missing:
+            g = updater.pack(key)
+            if g and g not in groups:
+                groups.append(g)
+        unsourced = [TOOL_SPECS[k][0] for k in missing
+                     if not updater.has_source(k)]
+        if not groups:
+            self.lb_state.setText(
+                "缺少 " + "、".join(unsourced) + "，这些没有下载源，"
+                "请点「浏览」指定本机已有的程序")
+            self.lb_state.setProperty("err", "true")
+            _repolish(self.lb_state)
+            return
+
+        names = "、".join(TOOL_SPECS[updater.pack_members(g)[0]][0]
+                         for g in groups)
+        gap = self._gap_lines(missing)
+        head = "\n".join(gap) if gap else "（程序文件）"
+        if not ask_yes(self, "补全外部程序",
+                       f"缺少以下文件：\n{head}\n\n"
+                       f"是否下载 {names} 的发布包？"):
+            return
+
+        self._repairing = True
+        self._set_busy(True)
+        self.lb_state.setText(f"正在补全 {names}…")
+        self.lb_state.setProperty("err", "false")
+        _repolish(self.lb_state)
+        self.progress.start(f"正在补全 {names}…")
+
+        def work(report, stopped):
+            done, failed = [], []
+            for i, g in enumerate(groups):
+                if stopped():
+                    failed.append("已取消")
+                    break
+                label = TOOL_SPECS[updater.pack_members(g)[0]][0]
+                folder = self._target_dir(updater.pack_members(g)[0])
+
+                def phase(text, i=i, n=len(groups)):
+                    report(None, f"（{i + 1}/{n}）{text}")
+
+                def on_prog(got, total, i=i, n=len(groups)):
+                    if not total:
+                        return
+                    pct = int(got * 100 / total)
+                    overall = int((i + got / total) * 100 / n)
+                    report(overall, f"正在下载 {human_size(got)} / "
+                                    f"{human_size(total)}")
+
+                ok, msg = updater.update(g, folder, phase, on_prog, stopped)
+                if ok:
+                    done.append(f"{label}：{_short(msg)}")
+                else:
+                    failed.append(f"{label}：{msg}")
+            return done, failed
+
+        t = Task(work)
+        t.signals.progress.connect(
+            lambda p, s: (self.progress.set_progress(p),
+                          self.progress.set_status(s)))
+        t.signals.done.connect(self._on_repair_done)
+        t.signals.failed.connect(self._on_repair_failed)
+        QThreadPool.globalInstance().start(t)
+
+    def _set_busy(self, on):
+        self._busy = bool(on)
+        if on:
+            for b in self.ubtns.values():
+                b.setEnabled(False)
+        else:
+            for k in self.ubtns:
+                self._sync_update_btn(k)
+        self.btn_repair.setEnabled(not on and bool(self._missing()))
+        self.btn_check.setEnabled(not on)
+        self.btn_rescan.setEnabled(not on)
+
+    def _on_repair_done(self, result):
+        self._repairing = False
+        done, failed = result
+        self.progress.finish()
+        self.rescan()
+        self._set_busy(False)
+        if failed:
+            self.lb_state.setText("补全未完成：" + "；".join(failed))
+            self.lb_state.setProperty("err", "true")
+            self.lb_state.setProperty("ok", "false")
+        else:
+            self.lb_state.setText(
+                "补全完成：" + ("；".join(done) if done else "无变化"))
+            self.lb_state.setProperty("ok", "true")
+            self.lb_state.setProperty("err", "false")
+        _repolish(self.lb_state)
+
+    def _on_repair_failed(self, msg):
+        self._repairing = False
+        self.progress.finish()
+        self._set_busy(False)
+        self.lb_state.setText(f"补全失败：{msg}")
+        self.lb_state.setProperty("err", "true")
+        self.lb_state.setProperty("ok", "false")
+        _repolish(self.lb_state)
+
+
+def _short(msg):
+    if not msg or "（" not in msg:
+        return msg
+    head, _, tail = msg.partition("（")
+    body = tail.rstrip("）")
+    n = len([x for x in body.split("、") if x.strip()])
+    return f"{head}（{n} 个文件）"
+
 
 def _fetch_latest(url, pattern):
     import re
@@ -474,9 +668,16 @@ def _fetch_latest(url, pattern):
     return m.group(1).strip() if m else ""
 
 
+def _strip_n(s):
+    t = (s or "").strip().lower()
+    if len(t) > 1 and t[0] == "n" and t[1].isdigit():
+        return t[1:]
+    return t
+
+
 def _same_ver(cur, latest):
-    a = (cur or "").strip().lower()
-    b = (latest or "").strip().lower()
+    a = _strip_n(cur)
+    b = _strip_n(latest)
     if not a or not b:
         return False
     if a == b:

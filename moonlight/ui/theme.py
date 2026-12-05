@@ -755,10 +755,6 @@ QPushButton#WinBtn, QPushButton#CloseBtn {{
     border: none;
     background: transparent;
     border-radius: 0;
-    min-height: 40px;
-    max-height: 40px;
-    min-width: 46px;
-    max-width: 46px;
     padding: 0;
 }}
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -167,6 +168,8 @@ TOOL_SPECS = {
 
 BUNDLE_DIRS = ("encoder", "tools", "bin")
 
+TOOL_SUBDIRS = ("ffmpeg", "MKVToolNix", "MP4Box", "tools")
+
 
 def _bases():
     out = []
@@ -189,7 +192,7 @@ def find_bundled(exe_name):
         if p.is_file():
             return str(p)
         for sub in BUNDLE_DIRS:
-            for sub2 in ("ffmpeg", "tools", "mkvtoolnix", "mp4box"):
+            for sub2 in TOOL_SUBDIRS:
                 p = b / sub / sub2 / exe_name
                 if p.is_file():
                     return str(p)
@@ -231,7 +234,7 @@ def find_tool(exe_name):
         if p.is_file():
             return str(p)
         for sub in BUNDLE_DIRS:
-            for sub2 in ("ffmpeg", "tools", "mkvtoolnix", "mp4box"):
+            for sub2 in TOOL_SUBDIRS:
                 p = b / sub / sub2 / exe_name
                 if p.is_file():
                     return str(p)
@@ -366,6 +369,139 @@ def probe_version(key, exe, use_cache=True):
         _VER_CACHE_DIRTY[0] = True
         _save_ver_cache()
     return got
+
+
+_DEAD_RC = {3221225662: "缺少依赖的 dll"}
+
+
+def _pe_imports(path):
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return []
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return []
+    try:
+        off = int.from_bytes(data[0x3C:0x40], "little")
+        if data[off:off + 4] != b"PE\0\0":
+            return []
+        coff = off + 4
+        nsec = int.from_bytes(data[coff + 2:coff + 4], "little")
+        optsz = int.from_bytes(data[coff + 16:coff + 18], "little")
+        opt = coff + 20
+        magic = int.from_bytes(data[opt:opt + 2], "little")
+        ddoff = opt + (112 if magic == 0x20B else 96)
+        imp_rva = int.from_bytes(data[ddoff + 8:ddoff + 12], "little")
+        if not imp_rva:
+            return []
+        sec = opt + optsz
+        secs = []
+        for i in range(nsec):
+            b = sec + i * 40
+            va = int.from_bytes(data[b + 12:b + 16], "little")
+            size = int.from_bytes(data[b + 8:b + 12], "little")
+            raw = int.from_bytes(data[b + 20:b + 24], "little")
+            secs.append((va, size, raw))
+
+        def rva2off(rva):
+            for va, size, raw in secs:
+                if va <= rva < va + max(size, 1):
+                    return raw + (rva - va)
+            return -1
+
+        base = rva2off(imp_rva)
+        if base < 0:
+            return []
+        out = []
+        for i in range(256):
+            ent = base + i * 20
+            if ent + 20 > len(data):
+                break
+            name_rva = int.from_bytes(data[ent + 12:ent + 16], "little")
+            if not name_rva:
+                break
+            o = rva2off(name_rva)
+            if o < 0:
+                break
+            end = data.find(b"\0", o, o + 260)
+            if end < 0:
+                break
+            name = data[o:end].decode("ascii", "ignore").lower()
+            if name and name not in out:
+                out.append(name)
+        return out
+    except Exception:
+        return []
+
+
+_SYS_DLL = re.compile(
+    r"^(kernel32|kernelbase|user32|advapi32|shell32|ole32|oleaut32|gdi32|"
+    r"comctl32|comdlg32|shlwapi|ws2_32|winmm|version|ntdll|"
+    r"vcruntime140|vcruntime140_1|msvcp140|ucrtbase|mscoree|setupapi|"
+    r"crypt32|secur32|bcrypt|dwmapi|uxtheme|winspool|imm32|rpcrt4|"
+    r"iphlpapi|netapi32|psapi|dbghelp|authz|mpr|wintrust|winhttp|wininet|"
+    r"userenv|shell32|shcore|propsys|msvcrt|msimg32|opengl32)"
+)
+
+
+def _pe_missing(exe, folder=None, depth=6):
+    folder = Path(folder if folder else Path(exe).parent)
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    sys_dirs = [Path(root) / "System32", Path(root) / "SysWOW64", Path(root)]
+
+    miss = []
+    seen = set()
+    queue = [(Path(exe), depth)]
+    while queue:
+        cur, left = queue.pop(0)
+        for name in _pe_imports(cur):
+            if name in seen:
+                continue
+            seen.add(name)
+            if _SYS_DLL.match(name) or name.startswith("api-ms-win"):
+                continue
+            local = folder / name
+            if local.is_file():
+                if left > 0:
+                    queue.append((local, left - 1))
+                continue
+            if any((d / name).is_file() for d in sys_dirs):
+                continue
+            miss.append(name)
+    return miss
+
+
+def probe_health(key, exe, folder=None):
+    if not exe or not Path(exe).is_file():
+        name = Path(exe).name if exe else ""
+        return False, "", "找不到程序文件", [name]
+    folder = Path(folder if folder else Path(exe).parent)
+    miss = _pe_missing(exe, folder)
+    if miss:
+        why = "缺少 " + "、".join(miss[:3]) + (" 等文件" if len(miss) > 3 else "")
+        return False, "", why, miss
+
+    rc, out, err = run([exe] + _VER_ARGS.get(key, ["--version"]), timeout=20)
+    text = (out or "") + "\n" + (err or "")
+    ver = ""
+    pat = _VER_PATTERNS.get(key)
+    if pat:
+        m = pat.search(text)
+        if m:
+            ver = m.group(1)
+    if rc == 0 and ver:
+        return True, ver, "", []
+    if not text.strip():
+        why = _DEAD_RC.get(rc) or f"启动失败（退出码 {rc}）"
+        return False, ver, why, []
+    if rc == 0:
+        return True, ver, "", []
+    first = ""
+    for line in text.splitlines():
+        if line.strip():
+            first = line.strip()[:80]
+            break
+    return False, ver, first or f"退出码 {rc}", []
 
 
 def config_path():

@@ -16,7 +16,7 @@ from . import theme
 from .theme import SIDEBAR_W, stylesheet
 from .widgets import Toggle, ask_yes, install_wheel_guard
 
-TITLE_H = 40
+TITLE_H = 46
 EDGE_W = 8
 TOP_EDGE_H = 3
 
@@ -85,19 +85,21 @@ class Sidebar(QFrame):
         brand = QWidget()
         brand.setFixedHeight(BRAND_H)
         blay = QHBoxLayout(brand)
-        blay.setContentsMargins(6, 0, 6, 0)
-        blay.setSpacing(10)
-        logo = Logo(BRAND_H)
+        blay.setContentsMargins(4, 0, 4, 0)
+        blay.setSpacing(11)
+        logo = Logo(44)
         blay.addWidget(logo, 0, Qt.AlignVCenter)
         box = QVBoxLayout()
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(1)
+        box.setSpacing(2)
+        box.addStretch(1)
         lb = QLabel(APP_NAME)
         lb.setObjectName("Brand")
-        box.addWidget(lb)
+        box.addWidget(lb, 0, Qt.AlignLeft)
         sub = QLabel("By Tsukigakirei")
         sub.setObjectName("BrandSub")
-        box.addWidget(sub)
+        box.addWidget(sub, 0, Qt.AlignLeft)
+        box.addStretch(1)
         blay.addLayout(box, 1)
         lay.addWidget(brand)
 

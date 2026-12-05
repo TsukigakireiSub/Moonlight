@@ -280,6 +280,41 @@ class DropArea(QFrame):
             self.dropped.emit(got)
 
 
+class StatusLine(QLabel):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setObjectName("Status")
+        self.setWordWrap(False)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def setText(self, text):
+        self._full = text or ""
+        super().setText(self._elided())
+        wide = self.fontMetrics().horizontalAdvance(self._full) > self.width()
+        self.setToolTip(self._full if wide else "")
+
+    def full_text(self):
+        return self._full
+
+    def minimumSizeHint(self):
+        h = super().minimumSizeHint().height()
+        return QSize(0, h)
+
+    def _elided(self):
+        w = max(1, self.width() - 2)
+        if self.fontMetrics().horizontalAdvance(self._full) <= w:
+            return self._full
+        return self.fontMetrics().elidedText(self._full, Qt.ElideRight, w)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        super().setText(self._elided())
+        wide = self.fontMetrics().horizontalAdvance(self._full) > self.width()
+        self.setToolTip(self._full if wide else "")
+
+
 class SectionTitle(QLabel):
 
     def __init__(self, text, parent=None):

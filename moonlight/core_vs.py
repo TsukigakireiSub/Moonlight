@@ -18,7 +18,7 @@ def vs_dir():
         base = Path(sys.executable).parent
     else:
         base = Path(__file__).resolve().parent.parent
-    p = base / "tools" / "vs"
+    p = base / "tools" / "VapourSynth"
     return str(p) if (p / "vapoursynth.pyd").is_file() else ""
 
 
