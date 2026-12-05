@@ -1,11 +1,14 @@
-<h1 align="center">Moonlight</h1>
-
 <p align="center">
   <img src="https://github.com/TsukigakireiSub/Moonlight/blob/main/READMEIMG/Moonlight-ICON.png" alt="Moonlight Logo" width="200" />
 </p>
+<h1 align="center">Moonlight</h1>
+
 
 <p align="center">一款集合视频压制、封装、抽取与封面处理的工具箱</p>
-
+<p align="center">
+    <a href="https://github.com/TsukigakireiSub/Moonlight/releases/latest"><img src="https://img.shields.io/badge/Download-Windows-2ea44f?logo=github&logoColor=white" alt="Download"></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License"></a></p>
+  
 ***
 
 ### 主要特性
