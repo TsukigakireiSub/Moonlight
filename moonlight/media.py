@@ -106,6 +106,11 @@ def identify(mkvmerge, path):
     return data
 
 
+def title_of(data):
+    props = (data.get("container") or {}).get("properties") or {}
+    return str(props.get("title") or "").strip()
+
+
 def _timecode_to_ns(text):
     try:
         hh, mm, ss = text.strip().split(":")

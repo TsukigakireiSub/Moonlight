@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core_mux import (ALL_EXTS, AUDIO_EXTS, SUB_EXTS, VIDEO_EXTS, Track,
-                        collect_media, mux_mkv, mux_mp4, scan_tracks, unique_path)
+                        collect_media, mux_mkv, mux_mp4, scan_tracks,
+                        scan_tracks_ex, unique_path)
 
-from ..media import (LANG_CHOICES, identify, lang_codes, lang_display, lang_match)
+from ..media import (LANG_CHOICES, identify, lang_codes, lang_display,
+                     lang_match)
 
 from ..tools import human_size
 from ..ui.page import Page
@@ -528,6 +530,7 @@ class MkvTab(_MuxTabBase):
         super().__init__(parent)
         self.page = page
         self.files = []
+        self._title_manual = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -639,9 +642,10 @@ class MkvTab(_MuxTabBase):
         self.ed_title = QLineEdit()
         self.ed_title.setPlaceholderText("写入 MKV 的文件标题，可留空")
         self.ed_title.setToolTip(
-            "对应 mkvmerge 的 --title，会显示在播放器的「媒体信息 → 标题」里；"
-            "留空则沿用第一个源文件的标题。它改的是整个 MKV 的名字，"
-            "不是某条轨道的名字。")
+            "对应 mkvmerge 的 --title，会显示在播放器的「媒体信息 → 标题」里。"
+            "选好源文件后会自动带出它自带的标题；清空这一栏，成品就不带标题。"
+            "它改的是整个 MKV 的名字，不是某条轨道的名字。")
+        self.ed_title.textEdited.connect(self._mark_title)
         opts.addWidget(self.ed_title, 1)
         b.addLayout(opts)
 
@@ -734,20 +738,29 @@ class MkvTab(_MuxTabBase):
     def reload_tracks(self):
         mkvmerge = self.page.tools.get("mkvmerge")
         tracks = []
+        titles = []
         for f in self.files:
             try:
-                tracks.extend(scan_tracks(mkvmerge, f))
+                got, title = scan_tracks_ex(mkvmerge, f)
             except Exception:
                 continue
+            tracks.extend(got)
+            titles.append(title)
         self.table.load(tracks)
         self.src_list.load(self.files)
         self._load_attachments()
         self._load_chapters()
+        self._load_source_title(titles)
         self.lb_files.setText(f"{len(self.files)} 个文件")
         self.lb_tracks.setText(f"{len(tracks)} 条轨道")
         if self.files and not self.row_out.value():
             p = Path(self.files[0])
             self.row_out.set_value(str(unique_path(p.parent / f"{p.stem}_封装.mkv")))
+
+    def _load_source_title(self, titles):
+        if self._title_manual:
+            return
+        self.ed_title.setText(next((t for t in titles if t), ""))
 
     def _pick_chapters(self):
         got, _ = QFileDialog.getOpenFileName(
@@ -828,6 +841,7 @@ class MkvTab(_MuxTabBase):
 
     def clear(self):
         self.files = []
+        self._title_manual = False
         self.table.load([])
         self.src_list.load([])
         self.lb_files.setText("0 个文件")
@@ -837,8 +851,12 @@ class MkvTab(_MuxTabBase):
         self.lb_att.setText("0 个")
         self.lb_ch.setText("")
         self.ed_chapters.clear()
+        self.ed_title.clear()
         self.row_out.set_value("")
         self.lb_state.setText("等待添加文件")
+
+    def _mark_title(self, *_):
+        self._title_manual = True
 
     def collect_tracks(self):
         if not self.files:

@@ -414,6 +414,7 @@ def build_pipe_encode_cmd(tools, job, tmp_video="", fps=""):
         mux += ["-r", fps]
     mux += ["-f", raw_fmt, "-i", "-", "-c:v", "copy",
             "-tag:v", "avc1" if job.encoder == "x264" else "hvc1",
+            "-avoid_negative_ts", "make_zero",
             tmp_video or job.output_path]
     return dec, enc_cmd, mux
 

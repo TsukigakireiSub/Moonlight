@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-from PySide6.QtCore import (Qt, QThreadPool, QTimer)
+from PySide6.QtCore import (Qt, QThreadPool, QTimer, Signal)
 
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout,
@@ -806,6 +806,8 @@ class SinglePane(_PaneBase):
 
 class _ListCard(Card):
 
+    changed = Signal()
+
     def __init__(self, title, hint, exts, parent=None):
         super().__init__(parent)
         self.exts = exts
@@ -856,15 +858,21 @@ class _ListCard(Card):
     def add(self, paths):
         n = self.list.add_paths(paths, self.exts)
         self.sync()
+        if n:
+            self.changed.emit()
         return n
 
     def clear(self):
+        if not self.list.count():
+            return
         self.list.clear()
         self.sync()
+        self.changed.emit()
 
     def _on_remove(self, row):
         self.list.takeItem(row)
         self.sync()
+        self.changed.emit()
 
     def files(self):
         return self.list.paths()
@@ -951,8 +959,8 @@ class BatchPane(_PaneBase):
         lay.addLayout(foot)
 
         for c_ in (self.card_v, self.card_s):
+            c_.changed.connect(self.refresh)
             c_.list.order_changed.connect(self.refresh)
-            c_.list.model().rowsRemoved.connect(self.refresh)
         self.refresh()
 
     def refresh(self):

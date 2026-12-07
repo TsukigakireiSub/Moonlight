@@ -70,11 +70,17 @@ class Track:
 
 
 def scan_tracks(mkvmerge, file_path):
+    return scan_tracks_ex(mkvmerge, file_path)[0]
+
+
+def scan_tracks_ex(mkvmerge, file_path):
+    from .media import title_of
+
     data = identify(mkvmerge, file_path)
     tracks = []
     for tr in data.get("tracks") or []:
         tracks.append(Track.from_mkvmerge(file_path, tr))
-    return tracks
+    return tracks, title_of(data)
 
 
 def collect_media(paths):
@@ -105,7 +111,7 @@ def collect_media(paths):
 
 def build_mkvmerge_cmd(mkvmerge, tracks, output_path,
                        no_chapters=False, no_global_tags=False,
-                       no_track_tags=False, title="",
+                       no_track_tags=False, title=None,
                        chapters_file="", keep_attachments=True,
                        attach_files=None):
     cmd = [mkvmerge, "-o", str(output_path)]
@@ -116,7 +122,7 @@ def build_mkvmerge_cmd(mkvmerge, tracks, output_path,
         cmd.append("--no-global-tags")
     if no_track_tags:
         cmd.append("--no-track-tags")
-    if title:
+    if title is not None:
         cmd += ["--title", title]
 
     if chapters_file:
