@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (QPointF, QRectF, Qt, QThreadPool, Signal)
 
-from PySide6.QtGui import (QColor, QIcon, QIntValidator, QPainter, QPixmap)
+from PySide6.QtGui import (QColor, QIcon, QIntValidator, QPainter, QPen, QPixmap)
 
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -20,6 +20,7 @@ from ..media import (LANG_CHOICES, identify, lang_codes, lang_display,
                      lang_match)
 
 from ..tools import human_size
+from ..ui import theme
 from ..ui.page import Page
 from ..ui.colwidth import setup_table
 from ..ui.widgets import (Card, HeightStack, ListWithRemove, PathRow, SectionTitle,
@@ -57,6 +58,8 @@ def _swatch(color):
 FONT_EXTS = {".ttf", ".otf", ".ttc", ".woff", ".woff2", ".otc", ".pfb", ".pfa"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 
+ATTACH_EXTS = FONT_EXTS | IMAGE_EXTS
+
 
 def attach_kind(name, mime=""):
     m = (mime or "").lower()
@@ -66,6 +69,21 @@ def attach_kind(name, mime=""):
     if m.startswith("image/") or ext in IMAGE_EXTS:
         return "图片"
     return "其他"
+
+
+LIST_ROWS = 7
+
+
+def list_body_height(table, rows=LIST_ROWS):
+    head = table.horizontalHeader().height()
+    if head <= 0:
+        head = table.horizontalHeader().sizeHint().height()
+    row = table.verticalHeader().defaultSectionSize()
+    if row <= 0:
+        row = table.sizeHintForRow(0)
+    if row <= 0:
+        row = 28
+    return head + row * rows + 4
 
 
 class LangCombo(QComboBox):
@@ -159,7 +177,6 @@ class LangCombo(QComboBox):
 
 class TrackTable(QTableWidget):
 
-    MAX_VISIBLE = 16
 
     def __init__(self, parent=None):
         super().__init__(0, len(COLS), parent)
@@ -168,7 +185,6 @@ class TrackTable(QTableWidget):
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setEditTriggers(QAbstractItemView.DoubleClicked
                              | QAbstractItemView.SelectedClicked)
-        self.setMinimumHeight(80)
         self.tracks = []
         self._files = []
 
@@ -176,16 +192,16 @@ class TrackTable(QTableWidget):
                     ((0, 34), (1, 58), (2, 180), (3, 140), (4, 164),
                      (5, 48), (6, 48), (7, 62), (8, 140)),
                     grow_col=8)
+        self.fit_height()
 
     def fit_height(self):
-        n = max(1, min(self.rowCount(), self.MAX_VISIBLE))
-        head = self.horizontalHeader().height()
-        body = 0
-        for r in range(n):
-            body += self.sizeHintForRow(r)
-        if body <= 0:
-            body = 28 * n
-        self.setFixedHeight(head + body + 2)
+        self.setFixedHeight(list_body_height(self))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        need = list_body_height(self)
+        if need != self.height():
+            self.setFixedHeight(need)
 
     def load(self, tracks):
         self.tracks = list(tracks)
@@ -391,7 +407,9 @@ class SourceList(QListWidget):
 
 class AttachList(QTableWidget):
 
-    MIN_ROWS = 7
+    files_dropped = Signal(list)
+
+    MIN_ROWS = LIST_ROWS
 
     def __init__(self, parent=None):
         super().__init__(0, 5, parent)
@@ -402,6 +420,9 @@ class AttachList(QTableWidget):
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setShowGrid(False)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self._hover_drop = False
 
         hh = self.horizontalHeader()
         hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -410,11 +431,74 @@ class AttachList(QTableWidget):
         self.fit_height()
 
     def fit_height(self):
-        row = 26
-        n = max(self.MIN_ROWS, min(self.rowCount() or self.MIN_ROWS,
-                                   self.MIN_ROWS + 3))
-        head = self.horizontalHeader().height()
-        self.setFixedHeight(head + row * n + 4)
+        self.setFixedHeight(list_body_height(self, self.MIN_ROWS))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        need = list_body_height(self, self.MIN_ROWS)
+        if need != self.height():
+            self.setFixedHeight(need)
+
+    def _drop_files(self, md):
+        out = []
+        for u in md.urls():
+            if not u.isLocalFile():
+                continue
+            p = Path(u.toLocalFile())
+            if p.is_file():
+                if p.suffix.lower() in ATTACH_EXTS:
+                    out.append(str(p))
+            elif p.is_dir():
+                try:
+                    for it in sorted(p.iterdir(), key=lambda q: q.name.lower()):
+                        if it.is_file() and it.suffix.lower() in ATTACH_EXTS:
+                            out.append(str(it))
+                except OSError:
+                    continue
+        return out
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and self._drop_files(e.mimeData()):
+            self._hover_drop = True
+            self.viewport().update()
+            e.acceptProposedAction()
+            return
+        super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls() and self._drop_files(e.mimeData()):
+            e.acceptProposedAction()
+            return
+        super().dragMoveEvent(e)
+
+    def dragLeaveEvent(self, e):
+        self._hover_drop = False
+        self.viewport().update()
+        super().dragLeaveEvent(e)
+
+    def dropEvent(self, e):
+        self._hover_drop = False
+        self.viewport().update()
+        got = self._drop_files(e.mimeData()) if e.mimeData().hasUrls() else []
+        if got:
+            e.acceptProposedAction()
+            self.files_dropped.emit(got)
+            return
+        super().dropEvent(e)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self._hover_drop:
+            p = QPainter(self.viewport())
+            p.setRenderHint(QPainter.Antialiasing, True)
+            pen = QPen(theme.C_ACCENT)
+            pen.setWidthF(1.4)
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(self.viewport().rect()).adjusted(2, 2, -2, -2),
+                              6, 6)
+            p.end()
 
     def add_attach(self, name, path, tooltip, checked=True, from_src="",
                    size="", kind=""):
@@ -490,6 +574,12 @@ class AttachList(QTableWidget):
     def count_of(self, from_src):
         return sum(1 for i in range(self.rowCount())
                    if bool(self.item(i, 1).data(Qt.UserRole + 1)) == from_src)
+
+    def set_all(self, checked):
+        for i in range(self.rowCount()):
+            box = self._box(i)
+            if box is not None:
+                box.setChecked(checked)
 
 
 class _MuxTabBase(QWidget):
@@ -658,11 +748,14 @@ class MkvTab(_MuxTabBase):
         self.lb_att.setObjectName("Hint")
         att_head.addWidget(self.lb_att)
         att_head.addStretch(1)
-        for text, slot in (("添加字体", self._pick_attach),
+        for text, slot in (("全选", lambda: self.list_att.set_all(True)),
+                           ("全不选", lambda: self.list_att.set_all(False)),
                            ("清空新增", self._clear_added_attach)):
             btn = QPushButton(text)
             btn.setObjectName("Mini")
             btn.setFixedHeight(24)
+            if text != "清空新增":
+                btn.setFixedWidth(60)
             btn.clicked.connect(slot)
             att_head.addWidget(btn)
         b.addLayout(att_head)
@@ -670,7 +763,8 @@ class MkvTab(_MuxTabBase):
         self.list_att = AttachList()
         self.list_att.setToolTip(
             "勾上的附件才会写进成品；源文件自带的用文件名标出，"
-            "自己加的排在后面")
+            "自己加的排在后面。把字体等文件直接拖进这里即可添加")
+        self.list_att.files_dropped.connect(self._add_attach_files)
         b.addWidget(self.list_att)
         root.addWidget(c3)
 
@@ -769,17 +863,35 @@ class MkvTab(_MuxTabBase):
         if got:
             self.ed_chapters.setText(got)
 
-    def _pick_attach(self):
-        got, _ = QFileDialog.getOpenFileNames(
-            self, "选择要一起封装的附件（字体等）", str(Path.home()),
-            "字体 (*.ttf *.otf *.ttc);;所有文件 (*)")
-        for g in got or []:
+    def _add_attach_files(self, paths):
+        exist = set()
+        for i in range(self.list_att.rowCount()):
+            it = self.list_att.item(i, 1)
+            if it is not None and not it.data(Qt.UserRole + 1):
+                exist.add(os.path.normcase(str(it.data(Qt.UserRole) or "")))
+
+        added = 0
+        skipped = 0
+        for g in paths:
+            p = Path(g)
+            if p.suffix.lower() not in ATTACH_EXTS:
+                skipped += 1
+                continue
+            key = os.path.normcase(str(g))
+            if key in exist:
+                continue
+            exist.add(key)
+            size = p.stat().st_size if p.is_file() else 0
             self.list_att.add_attach(
-                Path(g).name, g, str(g), True, from_src="",
-                size=human_size(Path(g).stat().st_size
-                                if Path(g).is_file() else 0),
-                kind=attach_kind(Path(g).name))
-            self._sync_att_count()
+                p.name, g, str(g), True, from_src="",
+                size=human_size(size), kind=attach_kind(p.name))
+            added += 1
+        self._sync_att_count()
+        if added:
+            self.page.status(f"已添加 {added} 个附件", "ok")
+        if skipped:
+            self.page.status(
+                f"已跳过 {skipped} 个不支持的文件，附件只收字体与图片", "err")
 
     def _clear_added_attach(self):
         for i in range(self.list_att.rowCount() - 1, -1, -1):

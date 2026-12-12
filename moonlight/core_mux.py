@@ -116,8 +116,6 @@ def build_mkvmerge_cmd(mkvmerge, tracks, output_path,
                        attach_files=None):
     cmd = [mkvmerge, "-o", str(output_path)]
 
-    if no_chapters and not chapters_file:
-        cmd.append("--no-chapters")
     if no_global_tags:
         cmd.append("--no-global-tags")
     if no_track_tags:
@@ -127,10 +125,14 @@ def build_mkvmerge_cmd(mkvmerge, tracks, output_path,
 
     if chapters_file:
         cmd += ["--chapters", str(chapters_file)]
-    if not keep_attachments:
-        cmd.append("--no-attachments")
     for extra in (attach_files or []):
         cmd += ["--attach-file", str(extra)]
+
+    per_file = []
+    if no_chapters and not chapters_file:
+        per_file.append("--no-chapters")
+    if not keep_attachments:
+        per_file.append("--no-attachments")
 
     order = []
     groups = {}
@@ -145,6 +147,8 @@ def build_mkvmerge_cmd(mkvmerge, tracks, output_path,
         wanted = [t for t in grp if t.enabled]
         if not wanted:
             continue
+
+        cmd += per_file
 
         kept_kinds = {t.kind for t in wanted}
         for kind, flag in (("video", "-D"), ("audio", "-A"), ("subtitle", "-S")):
