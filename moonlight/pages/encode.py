@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout,
 from ..core_cover import pair_lists
 from ..core_encode import (SUBTITLE_EXTS, EncodeControl, EncodeJob, find_subtitles,
                            run_job)
+from ..core_mux import unique_path
 
 from ..media import probe
 from ..tools import human_size, human_time, save_config
@@ -107,13 +108,7 @@ def _job_from_state(state, video, sub, out):
 
 def _default_output(video, container):
     p = Path(video)
-    stem = f"{p.stem}_压制"
-    cand = p.parent / f"{stem}.{container}"
-    n = 2
-    while cand.exists():
-        cand = p.parent / f"{stem}_{n}.{container}"
-        n += 1
-    return str(cand)
+    return str(unique_path(p.parent / f"{p.stem}_压制.{container}"))
 
 
 class EncodeParams(QWidget):
@@ -780,6 +775,7 @@ class SinglePane(_PaneBase):
             out = _default_output(self.video, st["container"])
         if Path(out).suffix.lower() != f".{st['container']}":
             out = str(Path(out).with_suffix(f".{st['container']}"))
+        out = str(unique_path(out))
 
         job = _job_from_state(st, self.video, sub, out)
         job.audio_input = ai
@@ -1019,18 +1015,21 @@ class BatchPane(_PaneBase):
 
         jobs = []
         total = min(len(vs), len(ss)) if ss else len(vs)
+        used = set()
         for i in range(total):
             v = vs[i]
             s = ss[i] if ss else ""
             if outdir:
-                stem = f"{Path(v).stem}_压制"
-                out = str(Path(outdir) / f"{stem}.{ext}")
-                n = 2
-                while Path(out).exists():
-                    out = str(Path(outdir) / f"{stem}_{n}.{ext}")
-                    n += 1
+                base = Path(outdir) / f"{Path(v).stem}_压制.{ext}"
             else:
-                out = _default_output(v, ext)
+                base = Path(v).parent / f"{Path(v).stem}_压制.{ext}"
+            out = str(unique_path(base))
+            n = 1
+            while os.path.normcase(out) in used:
+                out = str(unique_path(base.with_name(
+                    f"{base.stem} ({n}){base.suffix}")))
+                n += 1
+            used.add(os.path.normcase(out))
             jobs.append((_job_from_state(st, v, s, out), Path(v).name))
         self.page.start_jobs(jobs)
 

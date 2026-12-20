@@ -94,12 +94,7 @@ class LangCombo(QComboBox):
         self.setFixedHeight(24)
         self.setMinimumWidth(96)
         self.setFrame(False)
-        self.setStyleSheet(
-            "QComboBox { border: none; background: transparent;"
-            " padding: 0 2px 0 4px; }"
-            "QComboBox:hover { background: #EAF1FF; border-radius: 5px; }"
-            "QComboBox QLineEdit { background: transparent; border: none;"
-            " padding: 0; }")
+        self._apply_theme()
         for entry in LANG_CHOICES:
             self.addItem(lang_display(entry), lang_codes(entry)[0])
         self.setCursor(Qt.PointingHandCursor)
@@ -109,6 +104,20 @@ class LangCombo(QComboBox):
         self.lineEdit().editingFinished.connect(self._resolve_typed)
         self.currentIndexChanged.connect(self._on_index_changed)
         self._resolving = False
+
+    def _apply_theme(self):
+        self.setStyleSheet(
+            "QComboBox { border: none; background: transparent;"
+            " padding: 0 2px 0 4px; color: %s; }"
+            "QComboBox:hover { background: %s; color: %s;"
+            " border-radius: 5px; }"
+            "QComboBox QLineEdit { background: transparent; border: none;"
+            " padding: 0; color: %s; }"
+            % (theme.C_TEXT, theme.C_SELECT_BG, theme.C_SELECT_TX, theme.C_TEXT))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._apply_theme()
 
     def _on_index_changed(self, _idx):
         if self._resolving:
@@ -203,8 +212,41 @@ class TrackTable(QTableWidget):
         if need != self.height():
             self.setFixedHeight(need)
 
+    def _snapshot(self):
+        snap = {}
+        for r in range(self.rowCount()):
+            if r >= len(self.tracks):
+                break
+            tr = self.tracks[r]
+            cb = self.cellWidget(r, 0)
+            key = (os.path.normcase(tr.file_path), tr.tid, tr.kind)
+            snap[key] = {
+                "enabled": cb.isChecked() if cb else tr.enabled,
+                "name": tr.name,
+                "language": tr.language,
+                "default_track": tr.default_track,
+                "forced": tr.forced,
+                "delay_ms": tr.delay_ms,
+            }
+        return snap
+
+    def _restore(self, tracks, snap):
+        for tr in tracks:
+            key = (os.path.normcase(tr.file_path), tr.tid, tr.kind)
+            old = snap.get(key)
+            if old is None:
+                continue
+            tr.enabled = old["enabled"]
+            tr.name = old["name"]
+            tr.language = old["language"]
+            tr.default_track = old["default_track"]
+            tr.forced = old["forced"]
+            tr.delay_ms = old["delay_ms"]
+        return tracks
+
     def load(self, tracks):
-        self.tracks = list(tracks)
+        snap = self._snapshot() if self.rowCount() else {}
+        self.tracks = self._restore(list(tracks), snap)
         self._files = []
         for t in self.tracks:
             if t.file_path not in self._files:
@@ -714,20 +756,6 @@ class MkvTab(_MuxTabBase):
 
         opts = QHBoxLayout()
         opts.setSpacing(14)
-        self.cb_chapters = QCheckBox("保留源文件章节")
-        self.cb_chapters.setChecked(True)
-        self.cb_chapters.setToolTip(
-            "沿用源文件里的章节；轨道表末尾那一行也能单独取消某次封装")
-        opts.addWidget(self.cb_chapters)
-        self.cb_tags = QCheckBox("保留全局标签")
-        self.cb_tags.setChecked(True)
-        opts.addWidget(self.cb_tags)
-        self.cb_ttags = QCheckBox("保留轨道标签")
-        opts.addWidget(self.cb_ttags)
-        self.cb_att = QCheckBox("保留源文件附件")
-        self.cb_att.setChecked(True)
-        self.cb_att.setToolTip("字体等挂载在源 MKV 里的附件")
-        opts.addWidget(self.cb_att)
         opts.addWidget(QLabel("文件标题"))
         self.ed_title = QLineEdit()
         self.ed_title.setPlaceholderText("写入 MKV 的文件标题，可留空")
@@ -1000,15 +1028,11 @@ class MkvTab(_MuxTabBase):
 
         tools = dict(self.page.tools)
         kept = self.table.chapters_kept()
-        keep_chapters = self.cb_chapters.isChecked() if kept is None else kept
-        opts = dict(no_chapters=not (keep_chapters
-                                     and self.cb_chapters.isChecked()),
-                    no_global_tags=not self.cb_tags.isChecked(),
-                    no_track_tags=not self.cb_ttags.isChecked(),
+        keep_chapters = True if kept is None else kept
+        opts = dict(no_chapters=not keep_chapters,
                     title=self.ed_title.text().strip(),
                     chapters_file=self.ed_chapters.text().strip(),
-                    keep_attachments=(self.cb_att.isChecked()
-                                      and self.list_att.keep_source()),
+                    keep_attachments=self.list_att.keep_source(),
                     attach_files=self._extra_attachments())
 
         self.page.set_busy(True, "正在封装 MKV…")
@@ -1158,7 +1182,7 @@ class MuxPage(Page):
         self.stack.relayout()
 
     def switch(self, index):
-        if self._busy:
+        if self._busy and self.progress.isVisible():
             self.btn_mkv.setChecked(self.stack.currentIndex() == 0)
             self.btn_mp4.setChecked(self.stack.currentIndex() == 1)
             return

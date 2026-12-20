@@ -1029,7 +1029,9 @@ class CoverPage(Page):
         self.stack.relayout()
 
     def switch(self, index):
-        if self._busy:
+        if self._busy and self.progress.isVisible():
+            self.btn_single.setChecked(self.stack.currentIndex() == 0)
+            self.btn_batch.setChecked(self.stack.currentIndex() == 1)
             return
         self.stack.setCurrentIndex(index)
         self.stack.relayout()
