@@ -316,6 +316,8 @@ def build_ffmpeg_encode_cmd(tools, job):
         cmd += ["-c:v", job.codec]
         if job.codec in ("libx264", "libx265"):
             cmd += ["-crf", str(job.crf), "-preset", job.preset]
+            if job.output_depth > 8:
+                cmd += ["-pix_fmt", "yuv420p10le"]
             extra = native_to_ffmpeg_params(job.extra_args, job.codec)
             if job.codec == "libx265":
                 params = "log-level=error"
