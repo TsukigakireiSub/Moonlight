@@ -110,14 +110,38 @@ def subtitle_filter(sub_path):
     return f"{name}='{_esc_filter_path(sub_path)}'"
 
 
-def build_hardsub_filter(sub_path, video_filter="", fonts_dir=""):
+def _probe_start(tools, video_path):
+    ffprobe = tools.get("ffprobe")
+    if not ffprobe:
+        return 0.0
+    rc, out, _ = run([ffprobe, "-v", "error", "-select_streams", "v:0",
+                      "-show_entries", "stream=start_time",
+                      "-of", "default=nw=1", video_path], timeout=30)
+    if rc != 0:
+        return 0.0
+    for line in out.splitlines():
+        line = line.strip()
+        if not line.startswith("start_time="):
+            continue
+        try:
+            return float(line.split("=", 1)[1])
+        except ValueError:
+            continue
+    return 0.0
+
+
+def build_hardsub_filter(sub_path, video_filter="", fonts_dir="", start=0.0):
     parts = []
     if video_filter.strip():
         parts.append(video_filter.strip())
+    if start > 0:
+        parts.append("setpts=PTS-STARTPTS")
     f = subtitle_filter(sub_path)
     if fonts_dir and Path(fonts_dir).is_dir():
         f = f + f":fontsdir='{_esc_filter_path(fonts_dir)}'"
     parts.append(f)
+    if start > 0:
+        parts.append(f"setpts=PTS+{start}/TB")
     return ",".join(parts)
 
 
@@ -306,7 +330,8 @@ def build_ffmpeg_encode_cmd(tools, job):
     cmd += ["-map", "0:v:0"]
     vf = _video_filter(job)
     if job.hardsub and job.sub_path and Path(job.sub_path).is_file():
-        vf = build_hardsub_filter(job.sub_path, vf, job.fonts_dir)
+        start = _probe_start(tools, job.input_path)
+        vf = build_hardsub_filter(job.sub_path, vf, job.fonts_dir, start)
     if vf:
         cmd += ["-vf", vf]
 
@@ -316,6 +341,7 @@ def build_ffmpeg_encode_cmd(tools, job):
         cmd += ["-c:v", job.codec]
         if job.codec in ("libx264", "libx265"):
             cmd += ["-crf", str(job.crf), "-preset", job.preset]
+            cmd += ["-enc_time_base", "demux"]
             if job.output_depth > 8:
                 cmd += ["-pix_fmt", "yuv420p10le"]
             extra = native_to_ffmpeg_params(job.extra_args, job.codec)
@@ -391,7 +417,8 @@ def build_pipe_encode_cmd(tools, job, tmp_video="", fps=""):
     dec += ["-map", "0:v:0"]
     vf = _video_filter(job)
     if job.hardsub and job.sub_path and Path(job.sub_path).is_file():
-        vf = build_hardsub_filter(job.sub_path, vf, job.fonts_dir)
+        start = _probe_start(tools, job.input_path)
+        vf = build_hardsub_filter(job.sub_path, vf, job.fonts_dir, start)
     if vf:
         dec += ["-vf", vf]
     lock_fps = fps or _probe_fps(tools, job.input_path)
