@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, Q
 
 from .. import __version__
 from .. import logbook
-from ..tools import (TOOL_SPECS, bundled_dir, bundled_tools, human_size, load_config,
-                     probe_health, probe_version, resolve_tools, save_config)
+from ..tools import (TOOL_SPECS, bundled_dir, bundled_tools, cached_health, human_size,
+                     load_config, probe_health, probe_version, resolve_tools, save_config)
 
 from ..ui.page import Page
 from .. import updater
@@ -72,6 +72,7 @@ class SettingsPage(Page):
         self._latests = {}
         self._health = {}
         self._health_gap = {}
+        self._health_unknown = set()
         self._health_done = False
         self._updating = False
         self._checking = False
@@ -150,7 +151,7 @@ class SettingsPage(Page):
         self.btn_rescan = QPushButton("重新检测")
         self.btn_rescan.setObjectName("Ghost")
         self.btn_rescan.setFixedSize(94, 32)
-        self.btn_rescan.clicked.connect(self.rescan)
+        self.btn_rescan.clicked.connect(lambda _=False: self.rescan(force=True))
         bar.addWidget(self.btn_rescan)
 
         self.btn_check = QPushButton("检查更新")
@@ -226,7 +227,7 @@ class SettingsPage(Page):
             tools.pop(key, None)
             self.manual[key] = False
         save_config(self.cfg)
-        self._refresh_one(key)
+        self._refresh_one(key, detect=True)
 
     def _browse(self, key):
         from PySide6.QtWidgets import QFileDialog
@@ -244,24 +245,45 @@ class SettingsPage(Page):
                 ed.setText(got)
                 ed.setCursorPosition(0)
                 ed.blockSignals(False)
-            self._refresh_one(key)
+            self._refresh_one(key, detect=True)
 
-    def _refresh_one(self, key, tools=None):
+    def _refresh_one(self, key, tools=None, detect=False):
         if tools is None:
             tools = resolve_tools(self.cfg.get("tools"))
         exe = tools.get(key) or ""
         bnd = self._bundled(key)
         probe = bnd or exe
-        hit, ver, why, lack = (probe_health(key, probe) if probe
-                               else (False, "", "", []))
+        unknown = False
+
+        def query(path):
+            if not path:
+                return False, "", "", []
+            if detect:
+                return probe_health(key, path, use_cache=False)
+            return cached_health(key, path)
+
+        res = query(probe) if probe else (False, "", "", [])
+        if res is None:
+            unknown = True
+            hit, ver, why, lack = None, "", "", []
+        else:
+            hit, ver, why, lack = res
         if bnd and os.path.normcase(bnd) == os.path.normcase(exe):
             pass
-        elif bnd and exe:
-            hit2, ver2, why2, _ = probe_health(key, exe)
-            if hit2:
+        elif not unknown and not hit and bnd and exe:
+            res2 = query(exe)
+            if res2 is None:
+                unknown = True
+                hit, ver, why, lack = None, "", "", []
+            elif res2[0]:
+                hit2, ver2, why2, _ = res2
                 hit, ver, why, lack = True, ver2, "", []
+        if unknown:
+            self._health_unknown.add(key)
+        else:
+            self._health_unknown.discard(key)
         self._health[key] = (hit, why)
-        self._health_gap[key] = list(lack)
+        self._health_gap[key] = list(lack or [])
 
         ed = self.edits.get(key)
         if ed is not None and not self.manual.get(key):
@@ -270,17 +292,21 @@ class SettingsPage(Page):
             ed.setCursorPosition(0)
             ed.blockSignals(False)
 
-        if hit:
+        if unknown:
+            text = "未检测"
+            tip = "点击「重新检测」确认工具状态与版本；结果会缓存，下次启动直接复用"
+        elif hit:
             text = ver or "—"
+            tip = f"{ver}\n{probe}" if ver else probe
         elif probe:
             text = why or "无法运行"
+            tip = f"无法运行：{why}\n{probe}"
         else:
             text = "未找到"
+            tip = "未找到，可在左边手动指定路径"
         self.rows[key].setText(text)
-        self.rows[key].setToolTip(
-            (f"{ver}\n{probe}" if hit else f"无法运行：{why}\n{probe}")
-            if probe else "未找到，可在左边手动指定路径")
-        self.rows[key].setProperty("warn", "true" if not hit else "false")
+        self.rows[key].setToolTip(tip)
+        self.rows[key].setProperty("warn", "true" if hit is False else "false")
         _repolish(self.rows[key])
         self._sync_update_btn(key)
 
@@ -306,24 +332,31 @@ class SettingsPage(Page):
                 pass
         return _DEFAULT_SUBDIR.get(key, "tools")
 
-    def rescan(self):
+    def rescan(self, force=False):
         self.app.reload_tools()
         self.tools = self.app.tools
         self._bundled_cache = bundled_tools()
         tools = resolve_tools(self.cfg.get("tools"))
         self._health = {}
         self._health_gap = {}
+        self._health_unknown = set()
         for key in TOOL_SPECS:
-            self._refresh_one(key, tools)
-        missing = [TOOL_SPECS[k][0] for k in TOOL_SPECS if not self._health[k][0]]
+            self._refresh_one(key, tools, detect=force)
+        missing = [TOOL_SPECS[k][0] for k in TOOL_SPECS
+                   if self._health.get(k, (False, ""))[0] is False]
+        unknown = [TOOL_SPECS[k][0] for k in TOOL_SPECS
+                   if self._health.get(k, (False, ""))[0] is None]
         if missing:
             self.lb_state.setText("缺少：" + "、".join(missing))
             self.lb_state.setToolTip("点「补全缺失」下载并放回它们各自的目录")
+        elif unknown:
+            self.lb_state.setText(f"{len(unknown)} 个工具待检测，点「重新检测」")
+            self.lb_state.setToolTip("检测只在你点击后执行，结果会缓存，下次启动直接复用")
         else:
             self.lb_state.setText("全部工具就绪")
             self.lb_state.setToolTip("")
         self.lb_state.setProperty("err", "true" if missing else "false")
-        self.lb_state.setProperty("ok", "false" if missing else "true")
+        self.lb_state.setProperty("ok", "false" if (missing or unknown) else "true")
         _repolish(self.lb_state)
         if getattr(self, "_busy", False) is False:
             self.btn_repair.setEnabled(bool(missing))
@@ -425,6 +458,9 @@ class SettingsPage(Page):
             btn.setEnabled(False)
             return
         latest = self._latests.get(key) or ""
+        if not latest:
+            btn.setEnabled(False)
+            return
         cur = probe_version(key, self._ver_target(key))
         btn.setEnabled(bool(latest) and updater.is_newer(latest, cur)
                        and not _same_ver(cur, latest)
@@ -495,7 +531,7 @@ class SettingsPage(Page):
             self.lb_state.setProperty("err", "true")
         _repolish(self.lb_state)
         for k in TOOL_SPECS:
-            self._refresh_one(k)
+            self._refresh_one(k, detect=True)
 
 
     def _on_update_failed(self, msg):
@@ -511,7 +547,8 @@ class SettingsPage(Page):
         self.refresh_tools()
 
     def _missing(self):
-        return [k for k in TOOL_SPECS if not self._health.get(k, (False, ""))[0]]
+        return [k for k in TOOL_SPECS
+                if self._health.get(k, (False, ""))[0] is False]
 
     def _gap_lines(self, keys):
         lines = []
@@ -626,7 +663,7 @@ class SettingsPage(Page):
         self._repairing = False
         done, failed = result
         self.progress.finish()
-        self.rescan()
+        self.rescan(force=True)
         self._set_busy(False)
         if failed:
             self.lb_state.setText("补全未完成：" + "；".join(failed))

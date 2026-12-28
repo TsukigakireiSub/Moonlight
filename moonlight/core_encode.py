@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 
 from .tools import explain_rc, parse_ffmpeg_time, run, signed
@@ -130,17 +131,43 @@ def _probe_start(tools, video_path):
     return 0.0
 
 
-def build_hardsub_filter(sub_path, video_filter="", fonts_dir="", start=0.0):
+def _frame_clock(fps, start=0.0):
+    try:
+        rate = Fraction(str(fps).strip())
+    except (ValueError, ZeroDivisionError):
+        return None
+    if rate <= 0:
+        return None
+    num, den = rate.numerator, rate.denominator
+    k = max(1, -(-10000 // num))
+    tb_den = num * k
+    start_ticks = round(float(start) * tb_den) if start and start > 0 else 0
+    return tb_den, den * k, start_ticks
+
+
+def _frame_grid_filter(clock):
+    tb_den, frame_ticks, _ = clock
+    return f"settb=1/{tb_den},setpts=N*{frame_ticks}"
+
+
+def build_hardsub_filter(sub_path, video_filter="", fonts_dir="", start=0.0,
+                         fps=""):
     parts = []
     if video_filter.strip():
         parts.append(video_filter.strip())
-    if start > 0:
+    clock = _frame_clock(fps, start) if fps else None
+    if clock:
+        parts.append(_frame_grid_filter(clock))
+    elif start > 0:
         parts.append("setpts=PTS-STARTPTS")
     f = subtitle_filter(sub_path)
     if fonts_dir and Path(fonts_dir).is_dir():
         f = f + f":fontsdir='{_esc_filter_path(fonts_dir)}'"
     parts.append(f)
-    if start > 0:
+    if clock:
+        if clock[2]:
+            parts.append(f"setpts=PTS+{clock[2]}")
+    elif start > 0:
         parts.append(f"setpts=PTS+{start}/TB")
     return ",".join(parts)
 
@@ -329,9 +356,25 @@ def build_ffmpeg_encode_cmd(tools, job):
 
     cmd += ["-map", "0:v:0"]
     vf = _video_filter(job)
+    grid_fps = ""
+    grid_start = 0.0
+    clock = None
+    if job.codec in ("libx264", "libx265") and not _vs_active(job):
+        grid_fps = job.fps.strip() or _probe_fps(tools, job.input_path)
+        if grid_fps:
+            grid_start = _probe_start(tools, job.input_path)
+            clock = _frame_clock(grid_fps, grid_start)
     if job.hardsub and job.sub_path and Path(job.sub_path).is_file():
-        start = _probe_start(tools, job.input_path)
-        vf = build_hardsub_filter(job.sub_path, vf, job.fonts_dir, start)
+        if not grid_start:
+            grid_start = _probe_start(tools, job.input_path)
+        vf = build_hardsub_filter(job.sub_path, vf, job.fonts_dir, grid_start,
+                                  fps=grid_fps)
+    elif clock:
+        parts = [vf] if vf else []
+        parts.append(_frame_grid_filter(clock))
+        if clock[2]:
+            parts.append(f"setpts=PTS+{clock[2]}")
+        vf = ",".join(parts)
     if vf:
         cmd += ["-vf", vf]
 
@@ -341,7 +384,10 @@ def build_ffmpeg_encode_cmd(tools, job):
         cmd += ["-c:v", job.codec]
         if job.codec in ("libx264", "libx265"):
             cmd += ["-crf", str(job.crf), "-preset", job.preset]
-            cmd += ["-enc_time_base", "demux"]
+            if clock:
+                cmd += ["-enc_time_base", f"1/{clock[0]}"]
+            else:
+                cmd += ["-enc_time_base", "demux"]
             if job.output_depth > 8:
                 cmd += ["-pix_fmt", "yuv420p10le"]
             extra = native_to_ffmpeg_params(job.extra_args, job.codec)

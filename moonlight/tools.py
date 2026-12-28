@@ -371,6 +371,82 @@ def probe_version(key, exe, use_cache=True):
     return got
 
 
+_HEALTH_CACHE = {}
+_HEALTH_CACHE_LOADED = False
+_HEALTH_CACHE_DIRTY = [False]
+
+
+def _health_cache_path():
+    try:
+        return config_path().with_name("tool_health.json")
+    except Exception:
+        return None
+
+
+def _health_cache_key(key, exe):
+    try:
+        st = os.stat(exe)
+        return (key, os.path.normcase(str(Path(exe).resolve())),
+                st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _load_health_cache():
+    global _HEALTH_CACHE_LOADED
+    if _HEALTH_CACHE_LOADED:
+        return
+    _HEALTH_CACHE_LOADED = True
+    p = _health_cache_path()
+    if p is None:
+        return
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for v in raw.values():
+        if (isinstance(v, list) and len(v) == 8 and isinstance(v[4], bool)
+                and isinstance(v[5], str) and isinstance(v[6], str)
+                and isinstance(v[7], list)):
+            _HEALTH_CACHE[(v[0], v[1], v[2], v[3])] = (
+                v[4], v[5], v[6], [str(x) for x in v[7]])
+
+
+def _save_health_cache():
+    p = _health_cache_path()
+    if p is None or not _HEALTH_CACHE_DIRTY[0]:
+        return
+    data = {}
+    for k, v in _HEALTH_CACHE.items():
+        data[f"{k[0]}|{k[1]}|{k[2]}|{k[3]}"] = [
+            k[0], k[1], k[2], k[3], bool(v[0]), v[1], v[2], list(v[3])]
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, p)
+        _HEALTH_CACHE_DIRTY[0] = False
+    except OSError:
+        pass
+
+
+def cached_health(key, exe):
+    if not exe:
+        return None
+    _load_health_cache()
+    ck = _health_cache_key(key, exe)
+    if ck is None:
+        return None
+    got = _HEALTH_CACHE.get(ck)
+    if got is None:
+        return None
+    return got[0], got[1], got[2], list(got[3])
+
+
 _DEAD_RC = {3221225662: "缺少依赖的 dll"}
 
 
@@ -471,15 +547,25 @@ def _pe_missing(exe, folder=None, depth=6):
     return miss
 
 
-def probe_health(key, exe, folder=None):
+def probe_health(key, exe, folder=None, use_cache=True):
     if not exe or not Path(exe).is_file():
         name = Path(exe).name if exe else ""
         return False, "", "找不到程序文件", [name]
+    ck = _health_cache_key(key, exe)
+    if use_cache and ck is not None:
+        got = cached_health(key, exe)
+        if got is not None:
+            return got
     folder = Path(folder if folder else Path(exe).parent)
     miss = _pe_missing(exe, folder)
     if miss:
         why = "缺少 " + "、".join(miss[:3]) + (" 等文件" if len(miss) > 3 else "")
-        return False, "", why, miss
+        result = (False, "", why, miss)
+        if ck is not None:
+            _HEALTH_CACHE[ck] = result
+            _HEALTH_CACHE_DIRTY[0] = True
+            _save_health_cache()
+        return result
 
     rc, out, err = run([exe] + _VER_ARGS.get(key, ["--version"]), timeout=20)
     text = (out or "") + "\n" + (err or "")
@@ -490,18 +576,24 @@ def probe_health(key, exe, folder=None):
         if m:
             ver = m.group(1)
     if rc == 0 and ver:
-        return True, ver, "", []
-    if not text.strip():
+        result = (True, ver, "", [])
+    elif not text.strip():
         why = _DEAD_RC.get(rc) or f"启动失败（退出码 {rc}）"
-        return False, ver, why, []
-    if rc == 0:
-        return True, ver, "", []
-    first = ""
-    for line in text.splitlines():
-        if line.strip():
-            first = line.strip()[:80]
-            break
-    return False, ver, first or f"退出码 {rc}", []
+        result = (False, ver, why, [])
+    elif rc == 0:
+        result = (True, ver, "", [])
+    else:
+        first = ""
+        for line in text.splitlines():
+            if line.strip():
+                first = line.strip()[:80]
+                break
+        result = (False, ver, first or f"退出码 {rc}", [])
+    if ck is not None:
+        _HEALTH_CACHE[ck] = result
+        _HEALTH_CACHE_DIRTY[0] = True
+        _save_health_cache()
+    return result
 
 
 def config_path():
